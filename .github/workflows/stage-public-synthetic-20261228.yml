@@ -1,0 +1,58 @@
+name: Stage public synthetic MP4 diagnostic
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type PUBLIC SYNTHETIC ONLY to allow one public test clip'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: media-public-synthetic-20261228
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: inputs.confirmation == 'PUBLIC SYNTHETIC ONLY' && github.repository == 'shubham-hue/pound-habit-media' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate and validate one public synthetic test clip
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=diagnostics/20261228
+          test ! -e "$dir"
+          mkdir -p "$dir"
+          f="$dir/synthetic-76s.mp4"
+          ffmpeg -nostdin -v error -f lavfi -i 'testsrc2=size=1080x1920:rate=24' -f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=48000' -t 76 -c:v libx264 -preset ultrafast -b:v 2000k -minrate 2000k -maxrate 2000k -bufsize 4000k -x264-params nal-hrd=cbr:force-cfr=1 -pix_fmt yuv420p -profile:v high -level:v 4.1 -g 48 -threads 4 -c:a aac -b:a 128k -movflags +faststart "$f"
+          ffmpeg -nostdin -v error -xerror -i "$f" -f null -
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess
+          p=pathlib.Path("diagnostics/20261228/synthetic-76s.mp4")
+          data=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration,size:stream=codec_name,width,height,r_frame_rate,pix_fmt","-of","json",str(p)]))
+          size=p.stat().st_size; duration=float(data["format"]["duration"])
+          assert 15_000_000<=size<=25_000_000 and 75.9<=duration<=76.1
+          s=data["streams"]
+          assert len(s)==2 and any(x.get("codec_name")=="h264" and x.get("width")==1080 and x.get("height")==1920 and x.get("pix_fmt")=="yuv420p" and x.get("r_frame_rate")=="24/1" for x in s) and any(x.get("codec_name")=="aac" for x in s)
+          receipt={"purpose":"public synthetic technical test only; never publish as a Reel","file":p.name,"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"size":size,"duration":duration,"full_decode":True}
+          p.with_name("manifest.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          print(json.dumps(receipt))
+          PY
+      - name: Commit only the synthetic fixture and checksum manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- diagnostics/20261228/synthetic-76s.mp4 diagnostics/20261228/manifest.json
+          test "$(git diff --cached --name-only | wc -l)" = 2
+          git commit -m 'Stage one approved public synthetic media diagnostic'
+          git push origin HEAD:main
+          commit="$(git rev-parse HEAD)"
+          echo "PUBLIC_FIXTURE_COMMIT=$commit"
+          url="https://raw.githubusercontent.com/shubham-hue/pound-habit-media/$commit/diagnostics/20261228/synthetic-76s.mp4"
+          curl --disable --silent --show-error --fail --proto '=https' --max-time 60 --output "$RUNNER_TEMP/public-fixture-check.mp4" --write-out 'HTTP %{http_code}; type %{content_type}; bytes %{size_download}\n' "$url"
+          cmp diagnostics/20261228/synthetic-76s.mp4 "$RUNNER_TEMP/public-fixture-check.mp4"
+          echo "PUBLIC_DOWNLOAD_MATCH=true"
